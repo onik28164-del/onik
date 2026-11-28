@@ -1,7 +1,6 @@
-name: Build APK
+name: Build NEHA
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -14,18 +13,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
-      - run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: neha-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish release
+          gradle-version: "8.7"
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+      - name: Publish as latest release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk neha.apk
-          gh release delete latest -y --cleanup-tag || true
-          gh release create latest neha.apk --title "NEHA latest" --notes "Debug build"
+          cp app/build/outputs/apk/release/app-release.apk neha.apk
+          gh release delete latest --cleanup-tag -y || true
+          gh release create latest neha.apk --title "NEHA latest" --notes "Auto build ${GITHUB_SHA}" --target "${GITHUB_SHA}"

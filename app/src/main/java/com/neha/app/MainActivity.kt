@@ -1,18 +1,17 @@
 package com.neha.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.media.MediaPlayer
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -20,227 +19,312 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
-import android.webkit.MimeTypeMap
-import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import java.time.Instant
 import java.util.Locale
 
 class MainActivity : Activity() {
-    private lateinit var web: WebView
-    private val main = Handler(Looper.getMainLooper())
-    private var recognizer: SpeechRecognizer? = null
+
+    lateinit var web: WebView
+    lateinit var prefs: SharedPreferences
+    val mem by lazy { Memory(this) }
+    private val actions by lazy { Actions(this) }
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var player: MediaPlayer? = null
-    private var speakGen = 0
+    private var rate = 1.0f
+    private var sr: SpeechRecognizer? = null
+    private var live: LiveSession? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        prefs = getSharedPreferences("neha", MODE_PRIVATE)
+        window.statusBarColor = 0xFF261A30.toInt()
+        window.navigationBarColor = 0xFF261A30.toInt()
+
         web = WebView(this)
-        setContentView(web)
-        web.settings.javaScriptEnabled = true
-        web.settings.domStorageEnabled = true
-        web.webChromeClient = WebChromeClient()
-        web.addJavascriptInterface(Bridge(), "Android")
-        web.loadUrl("file:///android_asset/index.html")
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        web.setBackgroundColor(0xFF1A1220.toInt())
+        val s = web.settings
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.allowFileAccess = false
+        s.allowContentAccess = false
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean {
+                val u = r?.url ?: return true
+                if (u.scheme == "http" || u.scheme == "https") {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, u))
+                    } catch (_: Exception) {
+                    }
+                }
+                return true
+            }
         }
-        tts = TextToSpeech(this) { ttsReady = it == TextToSpeech.SUCCESS }
+        web.addJavascriptInterface(Bridge(), "Android")
+        setContentView(web)
+        web.loadUrl("file:///android_asset/index.html")
+
+        tts = TextToSpeech(this) { st ->
+            ttsReady = st == TextToSpeech.SUCCESS
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) {
+                    if (id == "last") js("window.onSpoken&&window.onSpoken()")
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) {
+                    if (id == "last") js("window.onSpoken&&window.onSpoken()")
+                }
+            })
+        }
+
+        val need = ArrayList<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.RECORD_AUDIO)
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.READ_CONTACTS)
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
     }
 
     override fun onDestroy() {
-        recognizer?.destroy(); tts?.shutdown(); player?.release()
+        live?.stop()
+        tts?.stop()
+        tts?.shutdown()
+        sr?.destroy()
         super.onDestroy()
     }
 
-    private fun js(code: String) { main.post { web.evaluateJavascript(code, null) } }
+    fun js(code: String) {
+        runOnUiThread { web.evaluateJavascript(code, null) }
+    }
+
+    private fun nativeSpeak(text: String, lang: String) {
+        val t = tts
+        if (t == null || !ttsReady) {
+            js("window.onSpoken&&window.onSpoken()")
+            return
+        }
+        val r = t.setLanguage(Locale.forLanguageTag(lang))
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            js("window.toast&&toast('এই ভাষার ভয়েস ফোনে নেই। Settings > Text-to-speech থেকে ইনস্টল করুন।')")
+        }
+        t.setSpeechRate(rate)
+        val clean = text.replace(Regex("[*_#`>]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) {
+            js("window.onSpoken&&window.onSpoken()")
+            return
+        }
+        val chunks = clean.chunked(1500)
+        chunks.forEachIndexed { i, c ->
+            t.speak(c, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, if (i == chunks.lastIndex) "last" else "p$i")
+        }
+    }
+
+    private fun nativeListen(lang: String) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+            js("window.onListenError(9)")
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            js("window.onListenError(-1)")
+            return
+        }
+        sr?.destroy()
+        val rec = SpeechRecognizer.createSpeechRecognizer(this)
+        sr = rec
+        rec.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(p: Bundle?) {
+                js("window.onListening&&window.onListening()")
+            }
+
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(v: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(code: Int) {
+                js("window.onListenError($code)")
+            }
+
+            override fun onResults(r: Bundle?) {
+                val l = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val t = l?.firstOrNull() ?: ""
+                js("window.onHeard(" + JSONObject.quote(t) + ")")
+            }
+
+            override fun onPartialResults(p: Bundle?) {}
+            override fun onEvent(t: Int, p: Bundle?) {}
+        })
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        rec.startListening(i)
+    }
 
     inner class Bridge {
+
         @JavascriptInterface
-        fun chat(key: String, model: String, system: String, msgsJson: String) {
+        fun listen(lang: String) {
+            runOnUiThread { nativeListen(lang) }
+        }
+
+        @JavascriptInterface
+        fun liveStart(key: String, sys: String, interruptible: Boolean) {
+            runOnUiThread {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                    js("window.onLive&&window.onLive('error','মাইকের অনুমতি দিন, তারপর আবার 📞 চাপুন।')")
+                    return@runOnUiThread
+                }
+                tts?.stop()
+                sr?.cancel()
+                live?.stop()
+                val full = Gemini.fullSystem(mem, sys, true)
+                live = LiveSession(this@MainActivity, actions, key, full, interruptible)
+                live?.start()
+            }
+        }
+
+        @JavascriptInterface
+        fun liveStop() {
+            runOnUiThread {
+                live?.stop()
+                live = null
+            }
+        }
+
+        @JavascriptInterface
+        fun stopListen() {
+            runOnUiThread { sr?.cancel() }
+        }
+
+        @JavascriptInterface
+        fun speak(text: String, lang: String) {
+            runOnUiThread { nativeSpeak(text, lang) }
+        }
+
+        @JavascriptInterface
+        fun stopSpeak() {
+            runOnUiThread { tts?.stop() }
+        }
+
+        @JavascriptInterface
+        fun setRate(r: String) {
+            rate = r.toFloatOrNull()?.coerceIn(0.5f, 2.0f) ?: 1.0f
+        }
+
+        @JavascriptInterface
+        fun chat(key: String, model: String, sys: String, hist: String, tools: Boolean) {
             Thread {
                 val r = try {
-                    JSONObject().put("ok", true).put("text", callGemini(key, model, system, msgsJson))
+                    Gemini.chat(actions, mem, key, model, sys, JSONArray(hist), tools)
                 } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("error", e.message ?: "Error")
+                    JSONObject().put("ok", false).put("error", "সমস্যা: ${e.message}").toString()
                 }
                 js("window.onChat($r)")
             }.start()
         }
 
         @JavascriptInterface
-        fun listen(lang: String) { main.post { startListening(lang) } }
-
-        @JavascriptInterface
-        fun stopListen() { main.post { recognizer?.cancel() } }
-
-        @JavascriptInterface
-        fun speak(text: String, lang: String) { main.post { speakText(text, lang) } }
-
-        @JavascriptInterface
-        fun stopSpeak() { main.post { stopSpeaking() } }
+        fun saveFile(name: String, content: String): String {
+            return try {
+                val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val mime = if (safe.endsWith(".html") || safe.endsWith(".htm")) "text/html" else "text/plain"
+                val cv = ContentValues()
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, safe)
+                cv.put(MediaStore.Downloads.MIME_TYPE, mime)
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, "Download/NEHA")
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                    ?: return "ERROR: ফাইল বানানো যায়নি"
+                contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                "Download/NEHA/$safe"
+            } catch (e: Exception) {
+                "ERROR: ${e.message}"
+            }
+        }
 
         @JavascriptInterface
         fun copy(text: String) {
-            main.post {
-                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                    .setPrimaryClip(ClipData.newPlainText("neha", text))
+            runOnUiThread {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("NEHA", text))
             }
         }
 
         @JavascriptInterface
-        fun saveFile(name: String, content: String): String {
-            return try {
-                var safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                if (safe.isEmpty()) safe = "file.txt"
-                if (Build.VERSION.SDK_INT >= 29) {
-                    val ext = safe.substringAfterLast('.', "")
-                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "text/plain"
-                    val v = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, safe)
-                        put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/NEHA")
+        fun openPreview(html: String) {
+            runOnUiThread {
+                PreviewActivity.html = html
+                startActivity(Intent(this@MainActivity, PreviewActivity::class.java))
+            }
+        }
+
+        @JavascriptInterface
+        fun status(): String =
+            JSONObject()
+                .put("a11y", NehaAccessibility.inst != null)
+                .put("notif", NehaNotifications.connected)
+                .toString()
+
+        @JavascriptInterface
+        fun openSettingsPage(page: String) {
+            runOnUiThread {
+                try {
+                    actions.settingsIntent(page)?.let { startActivity(it) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getMemory(): String = mem.all().joinToString("\n")
+
+        @JavascriptInterface
+        fun clearMemory() {
+            mem.clear()
+        }
+
+        @JavascriptInterface
+        fun checkUpdate() {
+            Thread {
+                try {
+                    val j = JSONObject(
+                        Markets.http(
+                            "https://api.github.com/repos/onik28164-del/onik/releases/tags/latest",
+                            mapOf("Accept" to "application/vnd.github+json")
+                        )
+                    )
+                    val assets = j.getJSONArray("assets")
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        if (a.getString("name") == "neha.apk") {
+                            val t = Instant.parse(a.getString("updated_at")).toEpochMilli()
+                            if (t > BuildConfig.BUILD_TIME + 15 * 60 * 1000L) {
+                                js("window.onUpdate&&window.onUpdate(" + JSONObject.quote(a.getString("browser_download_url")) + ")")
+                            }
+                        }
                     }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
-                        ?: throw Exception("insert failed")
-                    contentResolver.openOutputStream(uri)!!.use { it.write(content.toByteArray()) }
-                    "Download/NEHA/$safe"
-                } else {
-                    val dir = File(getExternalFilesDir(null), "NEHA")
-                    dir.mkdirs()
-                    File(dir, safe).writeText(content)
-                    dir.absolutePath + "/" + safe
+                } catch (_: Exception) {
                 }
-            } catch (e: Exception) {
-                "ERROR: " + (e.message ?: "")
-            }
+            }.start()
         }
-    }
 
-    private fun callGemini(key: String, model: String, system: String, msgsJson: String): String {
-        val arr = JSONArray(msgsJson)
-        val contents = JSONArray()
-        for (i in 0 until arr.length()) {
-            val m = arr.getJSONObject(i)
-            val role = if (m.getString("role") == "assistant") "model" else "user"
-            contents.put(JSONObject().put("role", role).put("parts",
-                JSONArray().put(JSONObject().put("text", m.getString("content")))))
-        }
-        val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
-            .put("contents", contents)
-        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-            .openConnection() as HttpURLConnection
-        c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 120000; c.doOutput = true
-        c.setRequestProperty("Content-Type", "application/json")
-        c.setRequestProperty("x-goog-api-key", key)
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val code = c.responseCode
-        val text = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().use { it.readText() }
-        if (code !in 200..299) throw Exception("API $code: " + text.take(300))
-        val parts = JSONObject(text).getJSONArray("candidates").getJSONObject(0)
-            .getJSONObject("content").getJSONArray("parts")
-        val sb = StringBuilder()
-        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
-        return sb.toString().trim()
-    }
-
-    private fun startListening(lang: String) {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("window.onListenError(-1)"); return }
-        recognizer?.destroy()
-        val r = SpeechRecognizer.createSpeechRecognizer(this)
-        recognizer = r
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onResults(b: Bundle?) {
-                val t = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
-                js("window.onHeard(${JSONObject.quote(t)})")
-            }
-            override fun onError(e: Int) { js("window.onListenError($e)") }
-            override fun onReadyForSpeech(p: Bundle?) { js("window.onListening()") }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(v: Float) {}
-            override fun onBufferReceived(b: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(b: Bundle?) {}
-            override fun onEvent(t: Int, b: Bundle?) {}
-        })
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-        r.startListening(i)
-    }
-
-    private fun stopSpeaking() {
-        speakGen++
-        player?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
-        player = null
-        tts?.stop()
-    }
-
-    private fun splitText(s: String): List<String> {
-        val out = mutableListOf<String>()
-        var cur = ""
-        for (m in Regex("[^।.!?]+[।.!?]*").findAll(s)) {
-            if ((cur + m.value).length > 170 && cur.isNotEmpty()) { out.add(cur.trim()); cur = m.value } else cur += m.value
-        }
-        if (cur.isNotBlank()) out.add(cur.trim())
-        return if (out.isEmpty()) listOf(s) else out
-    }
-
-    private fun speakText(text: String, lang: String) {
-        stopSpeaking()
-        val gen = speakGen
-        val clean = text.replace(Regex("[*_#`>~]"), "").replace(Regex("\\s+"), " ").trim()
-        Thread {
-            try {
-                val tl = lang.take(2)
-                val files = splitText(clean).mapIndexed { i, chunk ->
-                    val c = URL("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=$tl&q=" +
-                        URLEncoder.encode(chunk, "UTF-8")).openConnection() as HttpURLConnection
-                    c.setRequestProperty("User-Agent", "Mozilla/5.0")
-                    c.connectTimeout = 15000; c.readTimeout = 20000
-                    if (c.responseCode != 200) throw Exception("tts ${c.responseCode}")
-                    val f = File(cacheDir, "tts_${gen}_$i.mp3")
-                    f.writeBytes(c.inputStream.readBytes()); f.absolutePath
+        @JavascriptInterface
+        fun openUrl(u: String) {
+            if (!(u.startsWith("https://") || u.startsWith("http://"))) return
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                } catch (_: Exception) {
                 }
-                main.post { playFiles(files, 0, gen) }
-            } catch (_: Exception) {
-                main.post { nativeSpeak(clean, lang, gen) }
             }
-        }.start()
-    }
-
-    private fun playFiles(files: List<String>, idx: Int, gen: Int) {
-        if (gen != speakGen) return
-        if (idx >= files.size) { js("window.onSpoken()"); return }
-        try {
-            val p = MediaPlayer()
-            player = p
-            p.setDataSource(files[idx])
-            p.setOnCompletionListener { it.release(); playFiles(files, idx + 1, gen) }
-            p.setOnErrorListener { mp, _, _ -> mp.release(); playFiles(files, idx + 1, gen); true }
-            p.prepare(); p.start()
-        } catch (_: Exception) { playFiles(files, idx + 1, gen) }
-    }
-
-    private fun nativeSpeak(text: String, lang: String, gen: Int) {
-        val t = tts
-        if (t == null || !ttsReady || gen != speakGen) { js("window.onSpoken()"); return }
-        t.language = Locale.forLanguageTag(lang)
-        t.setPitch(1.15f)
-        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {}
-            override fun onDone(id: String?) { js("window.onSpoken()") }
-            @Deprecated("Deprecated in Java")
-            override fun onError(id: String?) { js("window.onSpoken()") }
-        })
-        t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "neha")
+        }
     }
 }
