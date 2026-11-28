@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEHA</title>
+<style>
+:root{--bg:#1a1220;--panel:#261a30;--me:#e6399b;--her:#33243f;--text:#f6eef9;--muted:#a898b3}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.5 sans-serif;display:flex;flex-direction:column}
+header{padding:10px 12px;display:flex;align-items:center;gap:6px;background:var(--panel)}
+header h1{font-size:18px;margin:0 6px 0 0}
+.sp{flex:1}
+button,select,input,textarea{font:inherit;color:inherit}
+select,.sm{background:var(--her);border:0;border-radius:8px;padding:6px 10px}
+.sm.on{background:var(--me);color:#fff}
+#log{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:88%;padding:10px 14px;border-radius:18px;white-space:pre-wrap;word-wrap:break-word}
+.me{align-self:flex-end;background:var(--me);color:#fff}.her{align-self:flex-start;background:var(--her)}
+.err{align-self:center;color:#ff8da1;font-size:14px;text-align:center}
+.card{align-self:stretch;background:var(--panel);border-radius:12px;padding:10px}
+.card b{word-break:break-all}.card .bt{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap}
+.card pre{margin:0;max-height:150px;overflow:auto;background:var(--bg);border-radius:8px;padding:8px;font-size:12px;white-space:pre}
+#status{text-align:center;color:var(--muted);font-size:14px;min-height:22px}
+#bar{padding:6px 12px 12px;background:var(--panel)}
+#conv{display:block;width:100%;border:0;border-radius:28px;padding:14px;background:var(--me);color:#fff;font-size:18px;font-weight:600}
+#f{display:flex;gap:8px;margin-top:6px}
+#t{flex:1;border:0;border-radius:22px;padding:10px 16px;background:var(--her)}
+#send{border:0;border-radius:50%;width:44px;height:44px;background:var(--me);color:#fff;font-size:18px}
+#set{display:none;padding:12px 16px;background:var(--panel);gap:8px;flex-direction:column}
+#set input{border:0;border-radius:8px;padding:10px;background:var(--her)}
+#ov{display:none;position:fixed;inset:0;background:var(--bg);flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;z-index:5}
+#orb{width:200px;height:200px;border-radius:50%;animation:pulse 2.4s ease-in-out infinite;transition:background .6s,box-shadow .6s}
+#orb.listen{background:radial-gradient(circle at 35% 30%,#b9fff0,#19c3a6 55%,#0b5d63);box-shadow:0 0 60px #19c3a6aa}
+#orb.think{background:radial-gradient(circle at 35% 30%,#ffe9a8,#f0a020 55%,#8a4a10);box-shadow:0 0 60px #f0a020aa;animation-duration:1s}
+#orb.speak{background:radial-gradient(circle at 35% 30%,#ffd1ec,#e6399b 55%,#6b1a5c);box-shadow:0 0 70px #e6399bbb;animation-duration:1.4s}
+@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+@media (prefers-reduced-motion:reduce){#orb{animation:none}}
+#ost{font-size:22px}#oct{max-height:30vh;overflow-y:auto;text-align:center;color:var(--muted);font-size:15px}
+#end{border:0;border-radius:28px;padding:14px 32px;background:#d6455d;color:#fff;font-size:18px}
+#pv{display:none;position:fixed;inset:0;background:#fff;z-index:9;flex-direction:column}
+#pv button{border:0;padding:12px;background:var(--me);color:#fff}
+#pv iframe{flex:1;border:0;width:100%}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#000c;color:#fff;padding:8px 14px;border-radius:14px;font-size:14px;display:none;z-index:10;max-width:90%}
+</style></head><body>
+<header><h1>NEHA</h1>
+<button class="sm" id="mChat">💬</button><button class="sm" id="mCode">&lt;/&gt;</button>
+<span class="sp"></span>
+<button class="sm" id="clr">🗑</button><button class="sm" id="gear">⚙</button>
+<select id="lang"><option value="bn-BD">বাংলা</option><option value="en-US">English</option></select></header>
+<div id="set">
+<input id="key" type="password" placeholder="Gemini API key" autocomplete="off">
+<input id="model" placeholder="Model (default: gemini-2.5-flash)">
+<button class="sm" id="save">সেভ করুন</button></div>
+<main id="log"></main>
+<div id="bar"><div id="status"></div>
+<button id="conv">🎤 কথা বলা শুরু করুন</button>
+<form id="f"><input id="t" autocomplete="off"><button id="send" type="submit">➤</button></form></div>
+<div id="ov"><div id="orb" class="listen"></div><div id="ost"></div><div id="oct"></div><button id="end">⏹ শেষ করুন</button></div>
+<div id="pv"><button id="pvx">✕ বন্ধ করুন</button><iframe id="fr" sandbox="allow-scripts"></iframe></div>
+<div id="toast"></div>
+<script>
+const $=id=>document.getElementById(id);
+const SYS="You are NEHA, my personal AI assistant and close, caring friend. You speak like a sweet, warm, respectful Bengali girl: natural everyday Bangla (not stiff), gentle and a little playful, never robotic. Reply in Bengali when I use Bengali and in English when I use English. Adapt to my mood. On serious technical, trading or security tasks be calm and precise. Give direct, actionable answers; ask at most one question, only if essential. Never fabricate facts, results, permissions or completed actions. You cannot control the phone, send messages or place trades from this app; say so plainly. Never ask for passwords or one-time codes. Ethical and defensive cybersecurity only on systems I own or have permission to test. Never guarantee trading profits. Keep replies short enough to read on a phone.";
+const VOICE="\n\nVOICE MODE: I am talking to you by voice. Reply in natural spoken Bengali (Bangla script) unless I spoke English. Use 1 to 3 short sentences like a real person. No markdown, lists, emojis, code or symbols.";
+const CODE="You are NEHA in coding mode, an expert developer. Write complete, working code with no placeholders. Output EVERY file in exactly this format and nothing else around it:\n=== FILE: name.ext ===\n(file content)\n=== END FILE ===\nNo markdown code fences. Use flat file names without folders. Unless I ask otherwise, make web apps and pages as ONE self-contained index.html (HTML, CSS and JS together, no external files, no network libraries). After the files, add 2 to 4 short sentences in the language I used (Bengali if I wrote Bengali) saying what you made and how to run it. Refuse to write malware, credential theft or attacks on systems I do not own.";
+const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(_){return null}};
+const load=k=>{try{return JSON.parse(ls(k)||'[]')}catch(_){return[]}};
+const KEY={chat:'msgs',code:'cmsgs'};
+const H={chat:load('msgs'),code:load('cmsgs')};
+let mode=ls('mode')==='code'?'code':'chat',conv=false,busy=false,speaking=false,errs=0,sendMode='chat';
+const save=()=>ls(KEY[mode],JSON.stringify(H[mode].slice(-30)));
+function setOrb(s){$('orb').className=s}
+function setStatus(s,orb){$('status').textContent=s||'';$('ost').textContent=s||'';if(orb)setOrb(orb)}
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',3000)}
+function add(c,t){const d=document.createElement('div');d.className='m '+c;d.textContent=t;$('log').appendChild(d);$('log').scrollTop=1e9;return d}
+function clean(c){return c.replace(/^\s*```[\w-]*\r?\n/,'').replace(/\r?\n```\s*$/,'')}
+function parseFiles(text){
+  const re=/=== FILE: (.+?) ===\r?\n([\s\S]*?)\r?\n=== END FILE ===/g,out=[];let last=0,m;
+  while((m=re.exec(text))){const pre=text.slice(last,m.index).trim();if(pre)out.push({t:pre});out.push({n:m[1].trim(),c:clean(m[2])});last=re.lastIndex}
+  const rest=text.slice(last).trim();if(rest)out.push({t:rest});return out;
+}
+function btn(label,fn){const b=document.createElement('button');b.className='sm';b.textContent=label;b.onclick=fn;return b}
+function fileCard(n,c){
+  const d=document.createElement('div');d.className='card';
+  const h=document.createElement('b');h.textContent=n;d.appendChild(h);
+  const bt=document.createElement('div');bt.className='bt';
+  bt.appendChild(btn('💾 সেভ',()=>{const r=Android.saveFile(n,c);toast(r.startsWith('ERROR')?r:'সেভ হয়েছে: '+r)}));
+  bt.appendChild(btn('📋 কপি',()=>{Android.copy(c);toast('কপি হয়েছে')}));
+  if(/\.html?$/i.test(n))bt.appendChild(btn('▶ দেখুন',()=>{$('fr').srcdoc=c;$('pv').style.display='flex'}));
+  d.appendChild(bt);const p=document.createElement('pre');p.textContent=c;d.appendChild(p);
+  $('log').appendChild(d);
+}
+function addMsg(role,text,m){
+  if(role==='user')return add('me',text);
+  if(m==='code'){parseFiles(text).forEach(x=>x.n?fileCard(x.n,x.c):add('her',x.t));$('log').scrollTop=1e9}
+  else add('her',text);
+}
+const greet=()=>mode==='code'?'কোডিং মোড চালু। বলুন কী বানাতে চান, যেমন "একটা ক্যালকুলেটর অ্যাপ বানাও"।':'হ্যালো, আমি নেহা। আগে ⚙ চেপে Gemini key দিন, তারপর বাটন চেপে কথা বলুন।';
+function render(){
+  $('log').innerHTML='';
+  if(H[mode].length)H[mode].forEach(x=>addMsg(x.role,x.content,mode));else add('her',greet());
+  $('log').scrollTop=1e9;
+}
+function setMode(m){
+  if(busy)return;if(conv)stopConv();
+  mode=m;ls('mode',m);
+  $('mChat').classList.toggle('on',m==='chat');$('mCode').classList.toggle('on',m==='code');
+  $('conv').style.display=m==='chat'?'block':'none';
+  $('t').placeholder=m==='code'?'কী বানাবেন লিখুন…':'অথবা লিখুন…';
+  render();
+}
+$('mChat').onclick=()=>setMode('chat');$('mCode').onclick=()=>setMode('code');
+$('key').value=ls('key')||'';$('model').value=ls('model')||'';
+$('gear').onclick=()=>{const s=$('set');s.style.display=s.style.display==='flex'?'none':'flex'};
+$('save').onclick=()=>{ls('key',$('key').value.trim());ls('model',$('model').value.trim());$('set').style.display='none'};
+$('clr').onclick=()=>{if(busy)return;H[mode]=[];save();render()};
+$('pvx').onclick=()=>{$('pv').style.display='none';$('fr').srcdoc=''};
+const lang=()=>$('lang').value;
+function listen(){if(conv&&!busy&&!speaking){Android.listen(lang());setStatus('শুনছি…','listen')}}
+function send(text){
+  if(!text||busy)return;
+  const key=ls('key');if(!key){add('err','আগে ⚙ চেপে Gemini key দিন।');if(conv)stopConv();return}
+  sendMode=mode;busy=true;H[mode].push({role:'user',content:text});add('me',text);setStatus('ভাবছি…','think');
+  const sys=mode==='code'?CODE:SYS+(conv?VOICE:'');
+  Android.chat(key,ls('model')||'gemini-2.5-flash',sys,JSON.stringify(H[mode]));
+}
+window.onChat=r=>{
+  busy=false;setStatus('');
+  if(!r.ok){H[sendMode].pop();add('err',r.error);$('oct').textContent=r.error;if(conv)setTimeout(listen,2000);return}
+  H[sendMode].push({role:'assistant',content:r.text});save();addMsg('assistant',r.text,sendMode);
+  if(conv){$('oct').textContent=r.text;speaking=true;setStatus('বলছি…','speak');Android.speak(r.text,lang())}
+};
+window.onSpoken=()=>{speaking=false;setTimeout(listen,300)};
+window.onHeard=t=>{errs=0;if(t)send(t);else setTimeout(listen,300)};
+window.onListening=()=>setStatus('শুনছি…','listen');
+window.onListenError=c=>{
+  if(c===9||c===-1){stopConv();add('err',c===9?'মাইকের অনুমতি দিন (Settings > Apps > NEHA > Permissions)।':'এই ফোনে ভয়েস চেনার সেবা নেই।');return}
+  if(++errs>6){stopConv();add('err','শুনতে সমস্যা হচ্ছে। আবার বাটন চাপুন।');return}
+  setTimeout(listen,c===6||c===7?300:1200);
+};
+function stopConv(){conv=false;speaking=false;errs=0;Android.stopListen();Android.stopSpeak();$('ov').style.display='none';setStatus('')}
+function startConv(){conv=true;errs=0;$('oct').textContent='';$('ov').style.display='flex';listen()}
+$('conv').onclick=startConv;$('end').onclick=stopConv;
+$('f').onsubmit=e=>{e.preventDefault();const v=$('t').value.trim();$('t').value='';send(v)};
+setMode(mode);
+</script></body></html>
